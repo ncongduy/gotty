@@ -7,6 +7,7 @@
 import { Terminal } from "@xterm/xterm";
 import { encodeChar, encodeSpecial, Modifiers, SpecialKey } from "./key-encoder";
 import { VisibleArea, watchVisibleArea } from "./keyboard-viewport";
+import { sendCompositionLive } from "./live-composition";
 
 export const REPEAT_DELAY_MS = 400;
 export const REPEAT_INTERVAL_MS = 60;
@@ -96,6 +97,12 @@ const STYLE = `
     #gotty-mobile-keys .gotty-mk-key {
         height: 32px;
     }
+}
+/* xterm leaves its input at 0x0 until the cursor first moves; Chromium then
+   loses the caret when the keyboard commits a word. */
+.xterm .xterm-helper-textarea {
+    min-width: 1px;
+    min-height: 1px;
 }
 `;
 
@@ -317,6 +324,8 @@ function setUpMobileKeys(host: MobileKeysHost, vv: VisualViewport): MobileKeys {
     host.setInputTransformer((data) => keys.transformInput(data));
     if (host.term.textarea) {
         watchVisibleArea(host.term.textarea, vv, (area) => keys.applyArea(area));
+        sendCompositionLive(host.elem, host.term.textarea, () => !keys.element.hidden,
+            (data) => host.term.input(data, true));
     }
     return keys;
 }

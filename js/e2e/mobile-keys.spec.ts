@@ -71,6 +71,28 @@ function stripKey(page: Page, name: string) {
   return page.locator(`#gotty-mobile-keys [data-key="${name}"]`);
 }
 
+// Types the way Android keyboards with predictive text do: each keystroke is
+// a keydown with keyCode 229 that rewrites the word being composed, and the
+// word is only committed at a space, or when a suggestion is picked.
+async function composingKeyboard(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const keystroke = async (method: "Input.imeSetComposition" | "Input.insertText", params: any) => {
+    const key = { windowsVirtualKeyCode: 229, key: "Unidentified" };
+    await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+    await cdp.send(method, params);
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  };
+  return {
+    // Type a word letter by letter, leaving it uncommitted.
+    async compose(word: string) {
+      for (let n = 1; n <= word.length; n++) {
+        await keystroke("Input.imeSetComposition", { text: word.slice(0, n), selectionStart: n, selectionEnd: n });
+      }
+    },
+    commit: (text: string) => keystroke("Input.insertText", { text }),
+  };
+}
+
 test.beforeEach(() => {
   if (!existsSync(SCRATCH)) return;
   for (const f of readdirSync(SCRATCH)) {
@@ -105,6 +127,52 @@ test.describe("mobile key strip", () => {
     await waitForFileContent(`${SCRATCH}/mk-ctrl`, "ctrl\n", 5_000);
   });
 
+  test("Tab completes a word the keyboard is still composing", async ({ page }) => {
+    await openTerminalWithKeyboard(page);
+    const keyboard = await composingKeyboard(page);
+    await keyboard.compose("ech");
+    await stripKey(page, "Tab").tap();
+    await keyboard.commit("ech");
+    await typeLine(page, `tabok > ${SCRATCH}/mk-ime-tab`);
+    await waitForFileContent(`${SCRATCH}/mk-ime-tab`, "tabok\n");
+  });
+
+  test("Ctrl applies to a composed key, and the next key follows at once", async ({ page }) => {
+    await openTerminalWithKeyboard(page);
+    const keyboard = await composingKeyboard(page);
+    // Two keys, as in tmux's Ctrl-B d, with nothing to commit the word.
+    await typeLine(page, `IFS= read -rsn2 keys; printf %s "$keys" | od -An -tx1 > ${SCRATCH}/mk-ime-ctrl`);
+    await stripKey(page, "Ctrl").tap();
+    await keyboard.compose("bd");
+    await waitForFileContent(`${SCRATCH}/mk-ime-ctrl`, " 02 64\n", 5_000);
+  });
+
+  test("an autocorrected word replaces what was typed", async ({ page }) => {
+    await openTerminalWithKeyboard(page);
+    const keyboard = await composingKeyboard(page);
+    await keyboard.compose("ehco");
+    await keyboard.commit("echo ");
+    await typeLine(page, `fixed > ${SCRATCH}/mk-ime-fix`);
+    await waitForFileContent(`${SCRATCH}/mk-ime-fix`, "fixed\n");
+  });
+
+  test("keeps words in order while xterm's input has no size", async ({ page }) => {
+    await openTerminalWithKeyboard(page);
+    const keyboard = await composingKeyboard(page);
+    // Without echo the cursor stays put, so xterm does not resize its input.
+    await typeLine(page, `stty -echo; echo > ${SCRATCH}/mk-ime-noecho; cat > ${SCRATCH}/mk-ime-order`);
+    await waitForFileContent(`${SCRATCH}/mk-ime-noecho`, "\n");
+    await page.locator(".xterm-helper-textarea").evaluate((input) => {
+      input.style.width = "0";
+      input.style.height = "0";
+    });
+    await keyboard.compose("teh");
+    await keyboard.commit("the ");
+    await keyboard.compose("end");
+    await page.keyboard.press("Enter");
+    await waitForFileContent(`${SCRATCH}/mk-ime-order`, "the end\n", 5_000);
+  });
+
   test("asks the on-screen keyboard not to autocorrect or suggest", async ({ page }) => {
     await page.goto("/");
     const input = page.locator(".xterm-helper-textarea");
@@ -118,8 +186,7 @@ test.describe("mobile key strip", () => {
     await openTerminalWithKeyboard(page);
     await page.evaluate(() => {
       (window as any).__compositions = 0;
-      document.querySelector(".xterm-helper-textarea")!
-        .addEventListener("compositionstart", () => { (window as any).__compositions++; });
+      window.addEventListener("compositionstart", () => { (window as any).__compositions++; }, true);
     });
     // Compose a word the way an on-screen keyboard's IME does, then commit it.
     const cdp = await page.context().newCDPSession(page);

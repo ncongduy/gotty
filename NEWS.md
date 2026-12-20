@@ -69,6 +69,11 @@
   `js-tests` job.
 * Refresh the JavaScript dependencies (preact, vitest, jsdom, sass,
   `@testing-library/preact`) and rebuild the bundle.
+* Make the special keys strip work with Android keyboards that predict text,
+  such as Samsung's. They compose each word, and nothing reached the shell
+  until the word was finished, so Tab arrived before the word it was meant to
+  complete and Ctrl was lost. While the strip is showing, text is now sent as
+  it is typed.
 
 ##  v1.11.0 (2026-11-05)
 
